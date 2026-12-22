@@ -220,14 +220,14 @@ def test_an_idle_check_that_waited_on_the_lock_never_stops_the_replacement_scree
                 proc.wait()
 
 
-def _spawn(monkeypatch, tmp_path) -> dict[str, str]:
+def _spawn(monkeypatch, tmp_path, browser_launch=None) -> dict[str, str]:
     """Runs ``_spawn_and_wait`` up to the launcher's Popen (a launcher that exits at once); the env it got."""
     from browser import desktop_profile as browser
 
     monkeypatch.setattr(runtime, "state_dir", lambda: tmp_path)
     monkeypatch.setattr(runtime, "_ALLOC_LOCK", tmp_path / "alloc.lock")
     monkeypatch.setattr(runtime, "_pick_display", lambda: 20)
-    monkeypatch.setattr(browser, "dock_launch", lambda: None)
+    monkeypatch.setattr(browser, "dock_launch", lambda: browser_launch)
     handed = []
 
     class _Exited:
@@ -240,6 +240,23 @@ def _spawn(monkeypatch, tmp_path) -> dict[str, str]:
     with pytest.raises(RuntimeError):
         runtime._spawn_and_wait(tmp_path, 1)
     return handed[0]
+
+
+@pytest.mark.platforms("posix")
+def test_the_launcher_env_carries_the_flagless_human_browser_exec_line(tmp_path, monkeypatch):
+    """runtime.py hands launcher.sh the human-only dock entry beside the agent's Browser: the same
+    executable, its own profile, about:blank, and no DevTools/testing flags."""
+    from browser import launcher as browser_launcher
+
+    monkeypatch.setattr(browser_launcher, "needs_chromium_sandbox_bypass", lambda: False)
+    env = _spawn(monkeypatch, tmp_path, browser_launch=("/opt/chromium", str(tmp_path / "browser-profile")))
+    assert "--remote-debugging-port=0" in env["HERMES_BD_BROWSER_EXEC_LINE"]
+    assert env["HERMES_BD_HUMAN_BROWSER_EXEC"] == "/opt/chromium"
+    line = env["HERMES_BD_HUMAN_BROWSER_EXEC_LINE"]
+    assert line.startswith('Exec="/opt/chromium" ')
+    assert f'"--user-data-dir={tmp_path}/human-browser-profile"' in line
+    assert "--remote-debugging-port" not in line and "--test-type" not in line
+    assert line.endswith('"about:blank"')
 
 
 @pytest.mark.platforms("posix")

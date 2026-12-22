@@ -93,6 +93,45 @@ def test_dock_browser_advertises_a_devtools_port():
     assert "--remote-debugging-port=" in browser.dock_argv("/opt/chrome", "/p/dir")[2]
 
 
+def test_human_dock_browser_is_flagless_and_has_its_own_persistent_profile(tmp_path, monkeypatch):
+    """The Human Chromium icon is the plain human-facing browser: same executable, its own persistent
+    profile, no DevTools/testing flags (--remote-debugging-port alone makes navigator.webdriver true and
+    trips captcha/bot checks), and a generic new-tab page rather than a hard-coded site."""
+    exe = tmp_path / "chrome"
+    exe.write_text("#!/bin/sh\n", encoding="utf-8")
+    exe.chmod(0o755)
+    _browser_config(monkeypatch, tmp_path / "home", executable_path=str(exe))
+    monkeypatch.setattr(runtime, "state_dir", lambda: tmp_path / "bot-desktop")
+
+    human_exe, human_profile = browser.human_dock_launch()
+    assert human_exe == str(exe)
+    assert human_profile == str(tmp_path / "bot-desktop" / "human-browser-profile")
+    assert human_profile != browser.dock_launch()[1], "the human browser must not share the agent's profile"
+
+    argv = browser.human_dock_argv(human_exe, human_profile)
+    assert f"--user-data-dir={human_profile}" in argv
+    assert not any(a.startswith("--remote-debugging-port") for a in argv)
+    assert "--test-type" not in argv
+    assert argv[-1] == "about:blank"
+    cap = next(a for a in argv if a.startswith("--disk-cache-size="))
+    assert 0 < int(cap.split("=", 1)[1]) <= 512 * 1024 * 1024
+
+    line = browser.human_dock_exec_line(human_exe, human_profile)
+    assert line.startswith(f'Exec="{exe}" ')
+    assert "--remote-debugging-port" not in line and "--test-type" not in line
+    assert f'"--user-data-dir={human_profile}"' in line
+    assert line.endswith('"about:blank"')
+
+
+def test_sandbox_human_browser_profile_is_separate_from_the_agent_profile(tmp_path, monkeypatch):
+    from bots.desktop import sandbox_host
+
+    monkeypatch.setattr(sandbox_host, "desktop_home", lambda env: str(tmp_path))
+    assert sandbox_host.human_browser_profile_dir(None) == (
+        f"{tmp_path}/.hermes/bot-desktop/human-browser-profile")
+    assert sandbox_host.human_browser_profile_dir(None) != sandbox_host.browser_profile_dir(None)
+
+
 def test_dock_browser_caps_its_disk_cache():
     """The persistent profile lives on the gateway's disk (6 GB on a hosted instance); the HTTP cache
     must not be allowed to grow without bound there."""

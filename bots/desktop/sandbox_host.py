@@ -137,6 +137,12 @@ def browser_profile_dir(env: Any) -> str:
     return f"{desktop_home(env).rstrip('/')}/.hermes/bot-desktop/browser-profile"
 
 
+def human_browser_profile_dir(env: Any) -> str:
+    """The Human Chromium icon's own persistent ``--user-data-dir`` inside the sandbox, separate from the
+    agent's profile so the flagless human launch can run beside it (same rule as the host)."""
+    return f"{desktop_home(env).rstrip('/')}/.hermes/bot-desktop/human-browser-profile"
+
+
 # Playwright's Chromium folder is per arch: chrome-linux64 (x64), chrome-linux-arm64 (arm64), chrome-linux
 # (older builds). One glob covers them all, the same one docker/sandbox-desktop-smoke.sh checks the image with.
 _CHROMIUM_PROBE = (
@@ -257,7 +263,9 @@ def published_env(env: Any, profile: str) -> dict[str, str]:
 
 
 def start(env: Any, profile: str, *, geometry: str, wait_seconds: float = 20.0,
-          browser_exec: Optional[str] = None, browser_exec_line: Optional[str] = None) -> dict[str, str]:
+          browser_exec: Optional[str] = None, browser_exec_line: Optional[str] = None,
+          human_browser_exec: Optional[str] = None,
+          human_browser_exec_line: Optional[str] = None) -> dict[str, str]:
     """Bring the screen up inside ``env`` (idempotent); returns the published env. Raises RuntimeError naming
     the blocker."""
     rdir = _remote_dir(env, profile)
@@ -296,6 +304,9 @@ def start(env: Any, profile: str, *, geometry: str, wait_seconds: float = 20.0,
     if browser_exec and browser_exec_line:
         child_env["HERMES_BD_BROWSER_EXEC"] = browser_exec
         child_env["HERMES_BD_BROWSER_EXEC_LINE"] = browser_exec_line
+    if human_browser_exec and human_browser_exec_line:
+        child_env["HERMES_BD_HUMAN_BROWSER_EXEC"] = human_browser_exec
+        child_env["HERMES_BD_HUMAN_BROWSER_EXEC_LINE"] = human_browser_exec_line
     # The launcher must outlive this exec (docker exec / ssh) and be its own session so stop() can take the
     # whole group (Xvnc, dbus, Xfce) with one kill. `setsid -f` forks, so `$!` would be the wrong pid: the
     # launcher records ITS OWN pid (= its session id) before doing anything else.

@@ -131,7 +131,9 @@ EOF
 sed -i "s|HERMES_BD_WALLPAPER_PLACEHOLDER|$HERMES_BD_WALLPAPER|" "$X/xfce4-desktop.xml"
 # Own panel layout (a layout on disk also suppresses the first-run "Welcome to the panel" dialog):
 # top bar = menu · tasks · tray · clock; bottom dock = only launchers whose program exists on this
-# host, the browser pinned to the one the bot drives so a human lands in the bot's own browser profile.
+# host, the browser pinned to the one the bot drives so a human lands in the bot's own browser profile,
+# plus a separate Human Chromium entry (its own persistent profile, no DevTools/automation flags) for
+# human-facing sessions such as captcha-protected logins.
 # The Browser icon is the browser's own logo (Chromium ships product_logo_48.png beside its binary): the
 # Xfce icon theme has no `internet-web-browser`, so the named icon draws as a blank window.
 browser_icon=internet-web-browser
@@ -157,6 +159,12 @@ if [[ ! -e "$X/xfce4-panel.xml" ]]; then
   [[ -n "${HERMES_BD_BROWSER_EXEC:-}" ]] && \
     add_launcher "Browser" "$browser_icon" "$HERMES_BD_BROWSER_EXEC" "${HERMES_BD_BROWSER_EXEC_LINE:-}" && \
     echo "$n" > "$L/.hermes-browser-launcher"
+  # The human-only browser: same binary, its own persistent profile and no DevTools/automation flags
+  # (--remote-debugging-port makes navigator.webdriver true and trips captcha/bot checks); its Exec= line
+  # is supplied ready-made by runtime.py.
+  [[ -n "${HERMES_BD_HUMAN_BROWSER_EXEC:-}" ]] && \
+    add_launcher "Human Chromium" "$browser_icon" "$HERMES_BD_HUMAN_BROWSER_EXEC" "${HERMES_BD_HUMAN_BROWSER_EXEC_LINE:-}" && \
+    echo "$n" > "$L/.hermes-human-browser-launcher"
   add_launcher "Files" system-file-manager "thunar"
   add_launcher "Text Editor" accessories-text-editor "mousepad"
   dock_plugins=""; dock_items=""
@@ -235,6 +243,52 @@ done
 # seeded once (the human may have rearranged it), but this one line is ours and must follow the profile:
 # after `hermes profile rename` the old path would open a browser with an empty, unshared cookie jar.
 L="$XDG_CONFIG_HOME/xfce4/panel"
+# Profiles seeded before the Human Chromium launcher existed have no plugin for it: append one to the saved
+# panel layout (never re-seeding it), adding its id to panel-2 and its launcher definition to the plugins.
+# Pure bash + coreutils: the gateway's PATH ships no awk.
+panel_add_launcher() {  # id
+  local id="$1" xml="$X/xfce4-panel.xml" tmp="$X/xfce4-panel.xml.tmp.$$"
+  local -a lines=() out=()
+  local line i close=-1 chan=0 in2=0 added_id=0 in_ids=0
+  local entry="    <property name=\"plugin-$id\" type=\"string\" value=\"launcher\"><property name=\"items\" type=\"array\"><value type=\"string\" value=\"hermes.desktop\"/></property></property>"
+  [[ -f "$xml" ]] || return 0
+  while IFS= read -r line || [[ -n "$line" ]]; do lines+=("$line"); done < "$xml"
+  for ((i = ${#lines[@]} - 1; i >= 0; i--)); do
+    line="${lines[i]}"
+    if (( ! chan )); then
+      if [[ "$line" == *"</channel>"* ]]; then chan=1; fi
+      continue
+    fi
+    if [[ "$line" == *"</property>"* && "$line" != *"<property "* ]]; then close=$i; break; fi
+  done
+  for ((i = 0; i < ${#lines[@]}; i++)); do
+    line="${lines[i]}"
+    if (( i == close )); then
+      if (( added_id )); then out+=("$entry"); fi
+      out+=("$line"); continue
+    fi
+    if [[ "$line" == *'<property name="panel-2"'* ]]; then in2=1; fi
+    if (( in2 && ! added_id && ! in_ids )) && [[ "$line" == *'<property name="plugin-ids" type="array"'* ]]; then
+      if [[ "$line" == *"</property>"* ]]; then
+        out+=("${line%</property>*}<value type=\"int\" value=\"$id\"/></property>")
+        added_id=1
+      else
+        out+=("$line"); in_ids=1
+      fi
+      continue
+    fi
+    if (( in_ids )); then
+      if [[ "$line" == *"</property>"* ]]; then
+        out+=("        <value type=\"int\" value=\"$id\"/>")
+        in_ids=0; added_id=1
+      fi
+      out+=("$line"); continue
+    fi
+    out+=("$line")
+  done
+  (( added_id )) || return 0
+  printf '%s\n' "${out[@]}" > "$tmp" && mv -f "$tmp" "$xml"
+}
 # Profiles seeded before the marker existed have the launcher but no `.hermes-browser-launcher`; recover
 # it from our own Browser entry (hermes.desktop is ours by name) so their Exec= follows a rename too.
 if [[ -n "${HERMES_BD_BROWSER_EXEC:-}" && -n "${HERMES_BD_BROWSER_EXEC_LINE:-}" && ! -r "$L/.hermes-browser-launcher" ]]; then
@@ -253,6 +307,41 @@ if [[ -n "${HERMES_BD_BROWSER_EXEC:-}" && -n "${HERMES_BD_BROWSER_EXEC_LINE:-}" 
   d="$L/launcher-$bn/hermes.desktop"
   [[ -f "$d" ]] && sed -i -e "s|^Exec=.*|$(printf '%s' "$HERMES_BD_BROWSER_EXEC_LINE" | sed 's/[&|\\]/\\&/g')|" \
     -e "s|^Icon=.*|Icon=$(printf '%s' "$browser_icon" | sed 's/[&|\\]/\\&/g')|" "$d"
+fi
+# The Human Chromium entry follows the same rule: recover its marker from our own entry if missing, update
+# its Exec=/Icon= in place, and add it once to profiles seeded before this launcher existed.
+if [[ -n "${HERMES_BD_HUMAN_BROWSER_EXEC:-}" && -n "${HERMES_BD_HUMAN_BROWSER_EXEC_LINE:-}" ]]; then
+  if [[ ! -r "$L/.hermes-human-browser-launcher" ]]; then
+    for d in "$L"/launcher-*/hermes.desktop; do
+      [[ -f "$d" ]] || continue
+      while IFS= read -r line; do
+        if [[ "$line" == "Name=Human Chromium" ]]; then
+          bn="${d%/hermes.desktop}"; bn="${bn##*/launcher-}"
+          printf '%s\n' "$bn" > "$L/.hermes-human-browser-launcher"; break 2
+        fi
+      done < "$d"
+    done
+  fi
+  if [[ ! -r "$L/.hermes-human-browser-launcher" && -f "$X/xfce4-panel.xml" ]]; then
+    bn=20
+    for d in "$L"/launcher-*; do
+      [[ -d "$d" ]] || continue
+      id="${d##*/launcher-}"
+      [[ "$id" =~ ^[0-9]+$ ]] && (( id > bn )) && bn="$id"
+    done
+    bn=$((bn + 1))
+    mkdir -p "$L/launcher-$bn"
+    printf '[Desktop Entry]\nVersion=1.0\nType=Application\nName=%s\nIcon=%s\n%s\nTerminal=false\nStartupNotify=false\n' \
+      "Human Chromium" "$browser_icon" "$HERMES_BD_HUMAN_BROWSER_EXEC_LINE" > "$L/launcher-$bn/hermes.desktop"
+    printf '%s\n' "$bn" > "$L/.hermes-human-browser-launcher"
+    panel_add_launcher "$bn"
+  fi
+  if [[ -r "$L/.hermes-human-browser-launcher" ]]; then
+    bn="$(cat "$L/.hermes-human-browser-launcher")"
+    d="$L/launcher-$bn/hermes.desktop"
+    [[ -f "$d" ]] && sed -i -e "s|^Exec=.*|$(printf '%s' "$HERMES_BD_HUMAN_BROWSER_EXEC_LINE" | sed 's/[&|\\]/\\&/g')|" \
+      -e "s|^Icon=.*|Icon=$(printf '%s' "$browser_icon" | sed 's/[&|\\]/\\&/g')|" "$d"
+  fi
 fi
 
 # Tests seed the config tree on a fake PATH and stop here (no X server needed).

@@ -825,11 +825,15 @@ def _spawn_and_wait(sd: Path, wait_seconds: float) -> DesktopStatus:
             "HERMES_BD_HOME": str(get_hermes_home()),
             "HERMES_BD_IDLE_FIRST_DELAY": str(next_check_in(idle_stop_seconds(), 0.0)),
         })
-        from browser.desktop_profile import dock_exec_line, dock_launch
+        from browser.desktop_profile import dock_exec_line, dock_launch, human_dock_exec_line, human_profile_dir
         if (browser := dock_launch()) is not None:
             # The bare executable (the launcher checks it exists) and the ready-made, spec-quoted Exec= line.
             child_env["HERMES_BD_BROWSER_EXEC"] = browser[0]
             child_env["HERMES_BD_BROWSER_EXEC_LINE"] = dock_exec_line(*browser)
+            # The human-only dock launcher: same executable, its own profile, no DevTools/automation flags.
+            child_env["HERMES_BD_HUMAN_BROWSER_EXEC"] = browser[0]
+            child_env["HERMES_BD_HUMAN_BROWSER_EXEC_LINE"] = human_dock_exec_line(
+                browser[0], str(human_profile_dir()))
         # A new file per start: the log is a diagnostic for THIS launch, and nothing rotates it otherwise. Not
         # truncated in place: the old screen's idle check (in a session of its own) may still hold the old file
         # open, and its late write would land in this one behind a run of NUL bytes.
@@ -885,12 +889,18 @@ def _start_in_sandbox(wait_seconds: float) -> DesktopStatus:
     os.chmod(sd, 0o700)
     with _flocked(sd / "start.lock"):
         # The dock's Browser icon runs the sandbox's own Playwright Chromium on the profile the agent's browser
-        # uses there: the human's browser is the bot's browser, as on the host.
-        from browser.desktop_profile import dock_exec_line
+        # uses there: the human's browser is the bot's browser, as on the host. The Human Chromium icon gets
+        # the same executable on its own flagless profile.
+        from browser.desktop_profile import dock_exec_line, human_dock_exec_line
         exe = sandbox_host.chromium_executable(env)
-        browser = (exe, dock_exec_line(exe, sandbox_host.browser_profile_dir(env), sandbox_bypass=True)) if exe else (None, None)
+        if exe:
+            browser = (exe, dock_exec_line(exe, sandbox_host.browser_profile_dir(env), sandbox_bypass=True))
+            human = (exe, human_dock_exec_line(exe, sandbox_host.human_browser_profile_dir(env), sandbox_bypass=True))
+        else:
+            browser = human = (None, None)
         published = sandbox_host.start(env, _profile_name(), geometry=geometry(), wait_seconds=max(wait_seconds, 20.0),
-                                       browser_exec=browser[0], browser_exec_line=browser[1])
+                                       browser_exec=browser[0], browser_exec_line=browser[1],
+                                       human_browser_exec=human[0], human_browser_exec_line=human[1])
     (sd / "env").write_text("".join(f"{k}={v}\n" for k, v in published.items()), encoding="utf-8")
     touch_activity()
     return status()

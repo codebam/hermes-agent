@@ -78,11 +78,32 @@ def dock_launch() -> Optional[tuple[str, str]]:
     return (exe, str(profile_dir())) if exe else None
 
 
+def human_profile_dir() -> Path:
+    """The Human Chromium icon's own persistent profile, under the screen's state dir.
+
+    Separate from :func:`profile_dir` on purpose: the agent's browser holds the shared profile and is launched
+    with a DevTools port, while this one runs beside it as a plain human browser (a second launch on one
+    user-data-dir would just be forwarded into the running instance)."""
+    return runtime.state_dir() / "human-browser-profile"
+
+
+def human_dock_launch() -> Optional[tuple[str, str]]:
+    """``(executable, user_data_dir)`` for the dock's Human Chromium icon, or ``None`` when no Chromium exists."""
+    exe = executable()
+    return (exe, str(human_profile_dir())) if exe else None
+
+
 # Flags the agent's launch and the dock's icon share on the persistent profile. --test-type hides the
 # "Chrome for Testing is only for automated testing" and unsupported-flag (--no-sandbox as root) infobars
 # that would sit over the human's takeover view; the persistent profile's HTTP cache is capped (uncapped it
 # grows for months toward a hosted instance's 6 GB).
 SHARED_PROFILE_ARGS = ("--test-type", f"--disk-cache-size={DISK_CACHE_BYTES}")
+# The human-only launcher has no automation/testing flags at all: Chromium sets navigator.webdriver = true
+# whenever --remote-debugging-port is on the command line (even with no client attached), and --test-type
+# is a Chrome-for-Testing flag. The cache cap still applies to its persistent profile.
+HUMAN_PROFILE_ARGS = (f"--disk-cache-size={DISK_CACHE_BYTES}",)
+# Generic starting page for the human-only browser: no site is baked into the dock entry.
+HUMAN_BROWSER_URL = "about:blank"
 
 
 def dock_argv(exe: str, user_data_dir: str, *, sandbox_bypass: Optional[bool] = None) -> list[str]:
@@ -97,12 +118,37 @@ def dock_argv(exe: str, user_data_dir: str, *, sandbox_bypass: Optional[bool] = 
                                               else sandbox_bypass) else ())]
 
 
-def dock_exec_line(exe: str, user_data_dir: str, *, sandbox_bypass: Optional[bool] = None) -> str:
-    """The ``Exec=`` line of the dock's ``.desktop`` entry. Every argument is double-quoted per the
-    Desktop Entry spec (a browser under ``/opt/Google Chrome/`` or a profile under a spaced HERMES_HOME
-    otherwise splits into garbage): inside the quotes ``" ` $ \\`` are backslash-escaped, and because the
-    value is itself a string field, each of those backslashes is escaped once more."""
+def human_dock_argv(exe: str, user_data_dir: str, *, sandbox_bypass: Optional[bool] = None) -> list[str]:
+    """Command the dock's Human Chromium icon runs: a flagless, human-only browser on its own profile.
+
+    It shares the executable and sandbox policy with :func:`dock_argv`, but omits ``--remote-debugging-port``
+    (and ``--test-type``): the debugging flag alone makes ``navigator.webdriver`` true, which trips captcha
+    and bot checks on a human-facing session. The separate user-data-dir lets it open alongside the agent's
+    browser, and the generic ``about:blank`` tab avoids pinning any site in the dock."""
+    from browser.launcher import CHROMIUM_SANDBOX_BYPASS_ARGS, needs_chromium_sandbox_bypass
+    return [exe, f"--user-data-dir={user_data_dir}", "--no-first-run", "--no-default-browser-check",
+            *HUMAN_PROFILE_ARGS,
+            *(CHROMIUM_SANDBOX_BYPASS_ARGS if (needs_chromium_sandbox_bypass() if sandbox_bypass is None
+                                              else sandbox_bypass) else ()),
+            HUMAN_BROWSER_URL]
+
+
+def _exec_line(argv: list[str]) -> str:
+    """Desktop Entry ``Exec=`` value for ``argv``. Every argument is double-quoted per the Desktop Entry
+    spec (a browser under ``/opt/Google Chrome/`` or a profile under a spaced HERMES_HOME otherwise splits
+    into garbage): inside the quotes ``" ` $ \\`` are backslash-escaped, and because the value is itself a
+    string field, each of those backslashes is escaped once more."""
     def quote(arg: str) -> str:
         quoted = "".join("\\" + ch if ch in '"`$\\' else ch for ch in arg)
         return '"' + quoted.replace("\\", "\\\\") + '"'
-    return "Exec=" + " ".join(quote(arg) for arg in dock_argv(exe, user_data_dir, sandbox_bypass=sandbox_bypass))
+    return "Exec=" + " ".join(quote(arg) for arg in argv)
+
+
+def dock_exec_line(exe: str, user_data_dir: str, *, sandbox_bypass: Optional[bool] = None) -> str:
+    """``Exec=`` line of the dock's Browser ``.desktop`` entry (see :func:`dock_argv`)."""
+    return _exec_line(dock_argv(exe, user_data_dir, sandbox_bypass=sandbox_bypass))
+
+
+def human_dock_exec_line(exe: str, user_data_dir: str, *, sandbox_bypass: Optional[bool] = None) -> str:
+    """``Exec=`` line of the dock's Human Chromium ``.desktop`` entry (see :func:`human_dock_argv`)."""
+    return _exec_line(human_dock_argv(exe, user_data_dir, sandbox_bypass=sandbox_bypass))
